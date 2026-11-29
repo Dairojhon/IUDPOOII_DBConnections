@@ -20,7 +20,7 @@ public class ConexionBD {
                 DriverManager.getConnection(url, usuario, password)) {
 
             return "CONEXION EXITOSA A MYSQL\n"
-                    + "Base de datos: ea3_conexiones\n"
+                    + "Base de datos: EA4_ProyectoFinal\n"
                     + "Servidor: " + conexion.getMetaData().getURL();
         }
     }
