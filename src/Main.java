@@ -1,6 +1,6 @@
 import modelo.CalculadoraDescuento;
 import modelo.ReglasPredefinidas;
-import persistencia.ConexionBD;
+import data.ConexionBD;
 import vista.VentanaPrincipal;
 
 import javax.swing.SwingUtilities;
