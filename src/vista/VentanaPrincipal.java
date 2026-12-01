@@ -634,6 +634,229 @@ public class VentanaPrincipal extends JFrame {
         lblSubtotal.setFont(
                 new Font("Arial", Font.PLAIN, 14)
         );
+
+        lblDescuento.setFont(
+                new Font("Arial", Font.PLAIN, 14)
+        );
+
+        lblTotal.setFont(
+                new Font("Arial", Font.BOLD, 17)
+        );
+
+        valores.add(lblSubtotal);
+        valores.add(lblDescuento);
+        valores.add(lblTotal);
+
+        JButton btnRegresar = new JButton("Regresar");
+        JButton btnConfirmar = new JButton("Confirmar pedido");
+
+        btnRegresar.addActionListener(
+                e -> mostrarPantalla(pantallas[2])
+        );
+
+        btnConfirmar.addActionListener(
+                e -> confirmarPedido()
+        );
+
+        JPanel botones = new JPanel();
+
+        botones.add(btnRegresar);
+        botones.add(btnConfirmar);
+
+        panel.add(valores, BorderLayout.CENTER);
+        panel.add(botones, BorderLayout.SOUTH);
+
+        return panel;
+    }
+
+    private void calcularDescuento() {
+
+        try {
+
+            String textoMonto = txtMonto.getText().trim();
+
+            if (textoMonto.isEmpty()) {
+                mostrarError("Ingresa el monto total.");
+                return;
+            }
+
+            double monto = Double.parseDouble(
+                    textoMonto.replace(",", ".")
+            );
+
+            if (!Double.isFinite(monto) || monto < 0) {
+                mostrarError(
+                        "Ingresa un monto valido mayor o igual a cero."
+                );
+                return;
+            }
+
+            double totalFinal = calculadora.calcularTotalFinal(monto);
+            double descuento = monto - totalFinal;
+
+            int porcentaje = calcularPorcentaje(monto, descuento);
+
+            actualizarTotales(monto);
+
+            lblResultadoCalculo.setText(
+                    "<html><b>Calculo realizado correctamente.</b><br><br>"
+                    + String.format("Monto ingresado: $%,.2f<br>", monto)
+                    + String.format(
+                            "Descuento aplicado: $%,.2f (%d%%)<br>",
+                            descuento,
+                            porcentaje
+                    )
+                    + String.format("Total final: $%,.2f", totalFinal)
+                    + "</html>"
+            );
+
+        } catch (NumberFormatException ex) {
+
+            mostrarError("Ingresa un monto numerico valido.");
+        }
+    }
+
+    private void mostrarError(String mensaje) {
+
+        JOptionPane.showMessageDialog(
+                this,
+                mensaje,
+                "Dato invalido",
+                JOptionPane.WARNING_MESSAGE
+        );
+    }
+
+    private int calcularPorcentaje(
+            double subtotal,
+            double descuento) {
+
+        if (subtotal <= 0 || descuento <= 0) {
+            return 0;
+        }
+
+        int porcentaje = (int) Math.round(
+                (descuento / subtotal) * 100
+        );
+
+        return Math.max(1, Math.min(100, porcentaje));
+    }
+
+    private double obtenerSubtotalTotal() {
+
+        double subtotal = 0;
+
+        for (int i = 0; i < productos.size(); i++) {
+            subtotal += productos.get(i).getPrecio() * cantidades[i];
+        }
+
+        return subtotal;
+    }
+
+    private void actualizarTotales(double subtotal) {
+
+        double totalFinal = calculadora.calcularTotalFinal(subtotal);
+        double descuento = subtotal - totalFinal;
+
+        int porcentaje = calcularPorcentaje(subtotal, descuento);
+
+        lblSubtotal.setText(
+                String.format("Subtotal: $%,.0f", subtotal)
+        );
+
+        lblDescuento.setText(
+                String.format(
+                        "Descuento aplicado: $%,.0f (%d%%)",
+                        descuento,
+                        porcentaje
+                )
+        );
+
+        lblTotal.setText(
+                String.format("TOTAL A PAGAR: $%,.0f", totalFinal)
+        );
+    }
+
+    private void actualizarResumen() {
+
+        double subtotal = obtenerSubtotalTotal();
+
+        double totalFinal = calculadora.calcularTotalFinal(subtotal);
+        double descuento = subtotal - totalFinal;
+
+        int porcentaje = calcularPorcentaje(subtotal, descuento);
+
+        int totalProductos = 0;
+
+        StringBuilder resumen = new StringBuilder(
+                "DETALLE DEL PEDIDO\n\n"
+        );
+
+        for (int i = 0; i < productos.size(); i++) {
+
+            if (cantidades[i] > 0) {
+
+                Producto producto = productos.get(i);
+
+                double importe =
+                        producto.getPrecio() * cantidades[i];
+
+                totalProductos += cantidades[i];
+
+                resumen.append(producto.getNombre())
+                        .append(" x ")
+                        .append(cantidades[i])
+                        .append(" = $")
+                        .append(String.format("%,.0f", importe))
+                        .append("\n\n");
+            }
+        }
+
+        if (totalProductos == 0) {
+            resumen.append("No has seleccionado productos.\n");
+        }
+
+        resumen.append("\nTOTAL DE PRODUCTOS: ")
+                .append(totalProductos)
+                .append(totalProductos == 1 ? " unidad" : " unidades");
+
+        resumen.append("\n\nSUBTOTAL: $")
+                .append(String.format("%,.0f", subtotal));
+
+        resumen.append("\nDESCUENTO APLICADO: $")
+                .append(String.format("%,.0f", descuento))
+                .append(" (")
+                .append(porcentaje)
+                .append("%)");
+
+        resumen.append("\nTOTAL A PAGAR: $")
+                .append(String.format("%,.0f", totalFinal));
+
+        txtResumen.setText(resumen.toString());
+
+        txtMonto.setText(String.format("%.0f", subtotal));
+
+        actualizarTotales(subtotal);
+
+        lblResultadoCalculo.setText(
+                "El monto del pedido se ha cargado automaticamente."
+        );
+    }
+
+    private void confirmarPedido() {
+
+        if (obtenerSubtotalTotal() <= 0) {
+            mostrarError("Debes seleccionar al menos un producto.");
+            return;
+        }
+
+        actualizarResumen();
+
+        mostrarMensaje(
+                "¡Pedido confirmado!",
+                "Gracias por tu compra.",
+                true
+        );
+
         System.exit(0);
     }
 }
