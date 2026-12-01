@@ -55,3 +55,28 @@ public class Main {
                 new Comida("Tostadas con Aguacate", 10000, true),
                 new Comida("Burrito de Carne", 15000, false)
             );
+
+            // Configuración para los descuentos.
+
+            CalculadoraDescuento calculadora =
+                    new CalculadoraDescuento()
+                    .agregarRegla(
+                            ReglasPredefinidas.DESCUENTO_MAYOR_A_10
+                    );
+
+            // Conexion a base de datos
+
+            ConexionBD conexionBD = new ConexionBD();
+
+            // iniciar aplicación
+
+            VentanaPrincipal ventana = new VentanaPrincipal(
+                    calculadora,
+                    conexionBD,
+                    productos
+            );
+
+            ventana.setVisible(true);
+        });
+    }
+}
