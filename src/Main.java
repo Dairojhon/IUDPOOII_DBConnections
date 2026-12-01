@@ -2,6 +2,7 @@ import modelo.CalculadoraDescuento;
 import modelo.ReglasPredefinidas;
 import data.ConexionBD;
 import vista.VentanaPrincipal;
+import data.ProductoDAO;
 
 import javax.swing.SwingUtilities;
 
@@ -13,6 +14,10 @@ public class Main {
         CalculadoraDescuento calculadora = new CalculadoraDescuento()
                 .agregarRegla(ReglasPredefinidas.DESCUENTO_MAYOR_A_10);
 
-        SwingUtilities.invokeLater(() -> new VentanaPrincipal(calculadora, new ConexionBD()).setVisible(true));
+        ConexionBD conexionBD = new ConexionBD();
+        ProductoDAO productoDAO = new ProductoDAO(conexionBD);
+
+        SwingUtilities.invokeLater(() ->
+                new VentanaPrincipal(calculadora, conexionBD, productoDAO).setVisible(true));
     }
 }

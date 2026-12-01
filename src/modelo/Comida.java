@@ -5,7 +5,12 @@ public class Comida extends Producto {
     private final boolean vegetariana;
 
     public Comida(String nombre, double precio, boolean vegetariana) {
-        super(nombre, precio);
+        this(0, nombre, precio, vegetariana);
+    }
+
+    /** Constructor usado al leer una comida ya guardada en la base de datos. */
+    public Comida(int id, String nombre, double precio, boolean vegetariana) {
+        super(id, nombre, precio);
         this.vegetariana = vegetariana;
     }
 
