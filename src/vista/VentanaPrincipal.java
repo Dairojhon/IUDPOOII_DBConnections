@@ -1,7 +1,7 @@
 package vista;
 
 import modelo.CalculadoraDescuento;
-import persistencia.ConexionBD;
+import data.ConexionBD;
 
 import javax.swing.*;
 import java.awt.*;
