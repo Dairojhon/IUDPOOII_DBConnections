@@ -1,862 +1,378 @@
 package vista;
 
-import modelo.Producto;
+import data.ConexionBD;
+import data.ProductoDAO;
 import modelo.Bebida;
 import modelo.CalculadoraDescuento;
-import persistencia.ConexionBD;
+import modelo.Comida;
+import modelo.Producto;
 
 import javax.swing.*;
-import javax.swing.event.DocumentEvent;
-import javax.swing.event.DocumentListener;
-import javax.swing.text.AbstractDocument;
-import javax.swing.text.AttributeSet;
-import javax.swing.text.BadLocationException;
-import javax.swing.text.DocumentFilter;
-
 import java.awt.*;
+import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 
+/**
+ * Ventana principal. Flujo:
+ *   1. El usuario inicia sesion en la base de datos (usuario y contrasena).
+ *   2. Solo con la sesion iniciada se habilita agregar productos y calcular.
+ *   3. El total se calcula marcando productos de la tabla; el precio de cada
+ *      uno se consulta en la base de datos.
+ * Recibe sus dependencias: no conoce reglas de descuento ni SQL concretos.
+ */
 public class VentanaPrincipal extends JFrame {
 
-    private final CalculadoraDescuento calculadora;
-    private final ConexionBD conexionBD;
-    private final List<Producto> productos;
-    private final int[] cantidades;
+    private static final long serialVersionUID = 1L;
 
-    private final CardLayout cardLayout = new CardLayout();
-    private final JPanel contenedor = new JPanel(cardLayout);
+    private static final Color COLOR_EXITO = new Color(0, 128, 0);
+    private static final Color COLOR_ERROR = new Color(200, 0, 0);
 
-    private final JTextField txtUrl =
-            new JTextField(ConexionBD.URL_POR_DEFECTO, 25);
+    /** Motor de base de datos con su URL de ejemplo. */
+    private record Motor(String nombre, String url) {
+        @Override
+        public String toString() {
+            return nombre;
+        }
+    }
 
-    private final JTextField txtUsuario = new JTextField(15);
-    private final JPasswordField txtPassword = new JPasswordField(15);
-
-    private final JTextArea txtResultadoConexion = new JTextArea();
-    private final JTextArea txtResumen = new JTextArea();
-
-    private final JTextField txtMonto = new JTextField(15);
-
-    private final JLabel lblSubtotal = new JLabel("Subtotal: $0");
-    private final JLabel lblDescuento =
-            new JLabel("Descuento aplicado: $0 (0%)");
-    private final JLabel lblTotal =
-            new JLabel("TOTAL A PAGAR: $0");
-
-    private final JLabel lblResultadoCalculo =
-            new JLabel("Ingresa el monto para calcular el descuento.");
-
-    private final String[] pantallas = {
-            "conexion", "comidas", "bebidas", "pagar"
+    private static final Motor[] MOTORES = {
+            new Motor("SQL Server", ConexionBD.URL_SQLSERVER),
+            new Motor("MySQL", ConexionBD.URL_MYSQL)
     };
 
-    public VentanaPrincipal(
-            CalculadoraDescuento calculadora,
-            ConexionBD conexionBD,
-            List<Producto> productos) {
+    private final transient CalculadoraDescuento calculadora;
+    private final transient ConexionBD conexionBD;
+    private final transient ProductoDAO productoDAO;
+    private final ProductosTableModel modeloTabla = new ProductosTableModel();
 
+    // Sesion
+    private final JComboBox<Motor> cmbMotor = new JComboBox<>(MOTORES);
+    private final JTextField txtUrl = new JTextField(ConexionBD.URL_POR_DEFECTO, 38);
+    private final JTextField txtUser = new JTextField(12);
+    private final JPasswordField txtPassword = new JPasswordField(12);
+    private final JButton btnSesion = new JButton("Iniciar sesión");
+    private final JLabel lblEstado = new JLabel();
+
+    // Tabla de productos
+    private final JTable tabla = new JTable(modeloTabla);
+    private final JButton btnRecargar = new JButton("Actualizar lista");
+
+    // Agregar producto
+    private final JPanel panelAgregar = new JPanel(new GridLayout(5, 2, 6, 6));
+    private final JComboBox<String> cmbTipo = new JComboBox<>(new String[]{"Bebida", "Comida"});
+    private final JTextField txtNombre = new JTextField(15);
+    private final JTextField txtPrecio = new JTextField(15);
+    private final JTextField txtMililitros = new JTextField(15);
+    private final JCheckBox chkVegetariana = new JCheckBox("Es vegetariana");
+    private final CardLayout cartasExtra = new CardLayout();
+    private final JPanel panelExtra = new JPanel(cartasExtra);
+    private final JLabel lblExtra = new JLabel("Mililitros:");
+    private final JButton btnAgregar = new JButton("Agregar producto");
+
+    // Calculo y mensajes
+    private final JButton btnCalcular = new JButton("Calcular total");
+    private final JButton btnLimpiar = new JButton("Limpiar mensajes");
+    private final JTextArea txtResultado = new JTextArea(9, 34);
+
+    public VentanaPrincipal(CalculadoraDescuento calculadora, ConexionBD conexionBD, ProductoDAO productoDAO) {
         this.calculadora = calculadora;
         this.conexionBD = conexionBD;
-        this.productos = productos;
-        this.cantidades = new int[productos.size()];
+        this.productoDAO = productoDAO;
 
-        setTitle("Cafeteria - Sistema de pedidos");
+        setTitle("DBConnections - Productos");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(900, 600);
-        setMinimumSize(new Dimension(800, 500));
+        setLayout(new BorderLayout(10, 10));
+        ((JComponent) getContentPane()).setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+
+        add(crearPanelSesion(), BorderLayout.NORTH);
+        add(crearPanelTabla(), BorderLayout.CENTER);
+        add(crearPanelInferior(), BorderLayout.SOUTH);
+
+        actualizarEstadoSesion();
+        pack();
+        setMinimumSize(getSize());
         setLocationRelativeTo(null);
-
-        contenedor.add(crearPanelConexion(), pantallas[0]);
-        contenedor.add(crearPanelComidas(), pantallas[1]);
-        contenedor.add(crearPanelBebidas(), pantallas[2]);
-        contenedor.add(crearPanelPago(), pantallas[3]);
-
-        setContentPane(contenedor);
-
-        probarConexionInicial();
     }
 
-    private JPanel crearPanelBase(String tituloTexto) {
+    // ------------------------------------------------------------------
+    // Construccion de la interfaz
+    // ------------------------------------------------------------------
 
-        JPanel panel = new JPanel(new BorderLayout(15, 15));
+    private JPanel crearPanelSesion() {
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setBorder(BorderFactory.createTitledBorder("Sesión en la base de datos"));
 
-        panel.setBorder(
-                BorderFactory.createEmptyBorder(20, 25, 20, 25)
-        );
+        cmbMotor.addActionListener(e -> txtUrl.setText(((Motor) cmbMotor.getSelectedItem()).url()));
+        btnSesion.addActionListener(e -> alternarSesion());
+        getRootPane().setDefaultButton(btnSesion);
 
-        JLabel titulo = new JLabel(
-                tituloTexto,
-                SwingConstants.CENTER
-        );
+        JPanel fila1 = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        fila1.add(new JLabel("Motor:"));
+        fila1.add(cmbMotor);
+        fila1.add(new JLabel("URL:"));
+        fila1.add(txtUrl);
 
-        titulo.setFont(new Font("Arial", Font.BOLD, 22));
+        JPanel fila2 = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        fila2.add(new JLabel("Usuario:"));
+        fila2.add(txtUser);
+        fila2.add(new JLabel("Contraseña:"));
+        fila2.add(txtPassword);
+        fila2.add(btnSesion);
+        fila2.add(lblEstado);
 
-        panel.add(titulo, BorderLayout.NORTH);
-
+        fila1.setAlignmentX(Component.LEFT_ALIGNMENT);
+        fila2.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panel.add(fila1);
+        panel.add(fila2);
         return panel;
     }
 
-    private void configurarArea(JTextArea area) {
-
-        area.setEditable(false);
-        area.setLineWrap(true);
-        area.setWrapStyleWord(true);
-        area.setFont(new Font("Arial", Font.PLAIN, 13));
-        area.setBackground(new Color(250, 250, 250));
-    }
-
-    private JScrollPane crearScroll(JTextArea area) {
-        return new JScrollPane(area);
-    }
-
-    private void agregarCampo(
-            JPanel panel,
-            GridBagConstraints gbc,
-            int fila,
-            String texto,
-            JComponent campo) {
-
-        gbc.gridx = 0;
-        gbc.gridy = fila;
-        gbc.weightx = 0;
-
-        panel.add(new JLabel(texto), gbc);
-
-        gbc.gridx = 1;
-        gbc.weightx = 1;
-
-        panel.add(campo, gbc);
-    }
-
-    private JPanel crearPanelConexion() {
-
-        JPanel panel = crearPanelBase(
-                "CONEXION A LA BASE DE DATOS"
-        );
-
-        JPanel formulario = new JPanel(new GridBagLayout());
-
-        formulario.setBorder(
-                BorderFactory.createTitledBorder("Datos de conexion")
-        );
-
-        GridBagConstraints gbc = new GridBagConstraints();
-
-        gbc.insets = new Insets(10, 10, 10, 10);
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.anchor = GridBagConstraints.WEST;
-
-        Dimension campo = new Dimension(350, 32);
-
-        txtUrl.setPreferredSize(campo);
-        txtUsuario.setPreferredSize(campo);
-        txtPassword.setPreferredSize(campo);
-
-        agregarCampo(formulario, gbc, 0, "URL de conexion:", txtUrl);
-        agregarCampo(formulario, gbc, 1, "Usuario:", txtUsuario);
-        agregarCampo(formulario, gbc, 2, "Password:", txtPassword);
-
-        JButton btnConectar = new JButton("Conectar y continuar");
-        btnConectar.addActionListener(e -> conectar());
-
-        configurarArea(txtResultadoConexion);
-
-        JPanel inferior = new JPanel(new BorderLayout(10, 10));
-
-        inferior.add(btnConectar, BorderLayout.NORTH);
-        inferior.add(
-                crearScroll(txtResultadoConexion),
-                BorderLayout.CENTER
-        );
-
-        panel.add(formulario, BorderLayout.CENTER);
-        panel.add(inferior, BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private void probarConexionInicial() {
-
-        String mensaje = conexionBD.probarConexion(
-                txtUrl.getText().trim(),
-                txtUsuario.getText().trim(),
-                new String(txtPassword.getPassword())
-        );
-
-        txtResultadoConexion.append(mensaje + "\n");
-    }
-
-    private void conectar() {
-
-        String mensaje = conexionBD.probarConexion(
-                txtUrl.getText().trim(),
-                txtUsuario.getText().trim(),
-                new String(txtPassword.getPassword())
-        );
-
-        txtResultadoConexion.append(mensaje + "\n");
-
-        if (mensaje.startsWith("Conexion exitosa")) {
-
-            mostrarMensaje(
-                    "¡Conexion exitosa!",
-                    "La base de datos esta conectada.",
-                    true
-            );
-
-            mostrarPantalla(pantallas[1]);
-
-        } else {
-
-            mostrarMensaje(
-                    "Error de conexion",
-                    mensaje,
-                    false
-            );
-        }
-    }
-
-    private void mostrarMensaje(
-            String titulo,
-            String texto,
-            boolean exitoso) {
-
-        String color = exitoso ? "#16A34A" : "#DC2626";
-        String simbolo = exitoso ? "&#10004;" : "&#10006;";
-
-        JLabel mensaje = new JLabel(
-                "<html><div style='text-align:center;'>"
-                + "<span style='font-size:42px;color:" + color + ";'>"
-                + simbolo + "</span><br><br>"
-                + "<b style='font-size:16px;'>" + titulo + "</b><br><br>"
-                + texto
-                + "</div></html>"
-        );
-
-        mensaje.setHorizontalAlignment(SwingConstants.CENTER);
-
-        JOptionPane.showMessageDialog(
-                this,
-                mensaje,
-                titulo,
-                JOptionPane.PLAIN_MESSAGE
-        );
-    }
-
-    private void mostrarPantalla(String pantalla) {
-
-        if (pantalla.equals(pantallas[3])) {
-            actualizarResumen();
-        }
-
-        cardLayout.show(contenedor, pantalla);
-    }
-
-    private JPanel crearPanelComidas() {
-
-        JPanel panel = crearPanelProductos(
-                "CAFETERIA: SELECCIONA TUS COMIDAS",
-                false
-        );
-
-        JButton btnContinuar = new JButton("Continuar a bebidas");
-
-        btnContinuar.addActionListener(
-                e -> mostrarPantalla(pantallas[2])
-        );
-
-        panel.add(btnContinuar, BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private JPanel crearPanelBebidas() {
-
-        JPanel panel = crearPanelProductos(
-                "CAFETERIA: SELECCIONA TUS BEBIDAS",
-                true
-        );
-
-        JButton btnRegresar = new JButton("Regresar a comidas");
-        JButton btnContinuar = new JButton("Ir a pagar");
-
-        btnRegresar.addActionListener(
-                e -> mostrarPantalla(pantallas[1])
-        );
-
-        btnContinuar.addActionListener(
-                e -> mostrarPantalla(pantallas[3])
-        );
-
-        JPanel botones = new JPanel();
-
-        botones.add(btnRegresar);
-        botones.add(btnContinuar);
-
-        panel.add(botones, BorderLayout.SOUTH);
-
-        return panel;
-    }
-
-    private JPanel crearPanelProductos(
-            String titulo,
-            boolean mostrarBebidas) {
-
-        JPanel panel = crearPanelBase(titulo);
-
-        JScrollPane scroll = new JScrollPane(
-                crearListaProductos(mostrarBebidas)
-        );
-
-        panel.add(scroll, BorderLayout.CENTER);
-
-        return panel;
-    }
-
-    private JPanel crearListaProductos(boolean mostrarBebidas) {
-
-        JPanel lista = new JPanel();
-
-        lista.setLayout(
-                new BoxLayout(lista, BoxLayout.Y_AXIS)
-        );
-
-        lista.setBorder(
-                BorderFactory.createEmptyBorder(10, 10, 10, 10)
-        );
-
-        for (int i = 0; i < productos.size(); i++) {
-
-            if ((productos.get(i) instanceof Bebida) != mostrarBebidas) {
-                continue;
-            }
-
-            final int indice = i;
-            Producto producto = productos.get(i);
-
-            JLabel lblNombre = new JLabel(producto.getNombre());
-
-            JLabel lblPrecio = new JLabel(
-                    String.format("$%,.0f", producto.getPrecio())
-            );
-
-            JTextField txtCantidad = new JTextField(
-                    String.valueOf(cantidades[indice]), 3
-            );
-
-            txtCantidad.setHorizontalAlignment(
-                    SwingConstants.CENTER
-            );
-
-            txtCantidad.setFont(
-                    new Font("Arial", Font.BOLD, 15)
-            );
-
-            txtCantidad.setPreferredSize(
-                    new Dimension(45, 30)
-            );
-
-            txtCantidad.setMinimumSize(
-                    new Dimension(45, 30)
-            );
-
-            configurarCantidad(txtCantidad, indice);
-
-            lblNombre.setFont(
-                    new Font("Arial", Font.BOLD, 16)
-            );
-
-            JButton btnMenos = new JButton("-");
-            JButton btnMas = new JButton("+");
-
-            btnMenos.addActionListener(e -> {
-
-                int cantidad = cantidades[indice];
-
-                if (cantidad > 0) {
-                    txtCantidad.setText(
-                            String.valueOf(cantidad - 1)
-                    );
-                }
-            });
-
-            btnMas.addActionListener(e -> {
-
-                int cantidad = cantidades[indice];
-
-                if (cantidad < Integer.MAX_VALUE) {
-                    txtCantidad.setText(
-                            String.valueOf(cantidad + 1)
-                    );
-                }
-            });
-
-            JPanel informacion = new JPanel();
-
-            informacion.setLayout(
-                    new BoxLayout(informacion, BoxLayout.Y_AXIS)
-            );
-
-            informacion.add(lblNombre);
-            informacion.add(lblPrecio);
-
-            JPanel controles = new JPanel(
-                    new FlowLayout(FlowLayout.CENTER, 5, 5)
-            );
-
-            controles.add(btnMenos);
-            controles.add(txtCantidad);
-            controles.add(btnMas);
-
-            JPanel fila = new JPanel(new BorderLayout(10, 5));
-
-            fila.setBorder(
-                    BorderFactory.createCompoundBorder(
-                            BorderFactory.createEmptyBorder(5, 5, 5, 5),
-                            BorderFactory.createLineBorder(Color.LIGHT_GRAY)
-                    )
-            );
-
-            fila.setMaximumSize(
-                    new Dimension(Integer.MAX_VALUE, 65)
-            );
-
-            fila.add(informacion, BorderLayout.CENTER);
-            fila.add(controles, BorderLayout.EAST);
-
-            lista.add(fila);
-            lista.add(Box.createVerticalStrut(8));
-        }
-
-        return lista;
-    }
-
-    private void configurarCantidad(
-            JTextField campo,
-            int indice) {
-
-        AbstractDocument documento =
-                (AbstractDocument) campo.getDocument();
-
-        documento.setDocumentFilter(new DocumentFilter() {
-
-            @Override
-            public void insertString(
-                    FilterBypass fb,
-                    int offset,
-                    String texto,
-                    AttributeSet attr)
-                    throws BadLocationException {
-
-                if (texto != null && texto.matches("[0-9]+")) {
-                    super.insertString(fb, offset, texto, attr);
-                }
-            }
-
-            @Override
-            public void replace(
-                    FilterBypass fb,
-                    int offset,
-                    int longitud,
-                    String texto,
-                    AttributeSet attr)
-                    throws BadLocationException {
-
-                if (texto == null || texto.isEmpty()
-                        || texto.matches("[0-9]+")) {
-
-                    super.replace(
-                            fb, offset, longitud, texto, attr
-                    );
-                }
-            }
-        });
-
-        campo.getDocument().addDocumentListener(
-                new DocumentListener() {
-
-                    private void actualizar() {
-
-                        String texto = campo.getText().trim();
-
-                        if (texto.isEmpty()) {
-                            cantidades[indice] = 0;
-                            return;
-                        }
-
-                        try {
-
-                            long cantidad = Long.parseLong(texto);
-
-                            if (cantidad <= Integer.MAX_VALUE) {
-                                cantidades[indice] = (int) cantidad;
-                            } else {
-                                cantidades[indice] = Integer.MAX_VALUE;
-
-                                campo.setText(
-                                        String.valueOf(Integer.MAX_VALUE)
-                                );
-                            }
-
-                        } catch (NumberFormatException ex) {
-
-                            cantidades[indice] = Integer.MAX_VALUE;
-
-                            campo.setText(
-                                    String.valueOf(Integer.MAX_VALUE)
-                            );
-                        }
-                    }
-
-                    @Override
-                    public void insertUpdate(DocumentEvent e) {
-                        actualizar();
-                    }
-
-                    @Override
-                    public void removeUpdate(DocumentEvent e) {
-                        actualizar();
-                    }
-
-                    @Override
-                    public void changedUpdate(DocumentEvent e) {
-                        actualizar();
-                    }
-                }
-        );
-    }
-
-    private JPanel crearPanelPago() {
-
-        JPanel panel = crearPanelBase("RESUMEN DE TU PEDIDO");
-
-        JPanel contenido = new JPanel(new BorderLayout(15, 15));
-
-        JSplitPane division = new JSplitPane(
-                JSplitPane.HORIZONTAL_SPLIT,
-                crearPanelCalculadora(),
-                crearPanelInformacionPedido()
-        );
-
-        division.setResizeWeight(0.42);
-        division.setDividerLocation(0.42);
-        division.setOneTouchExpandable(true);
-        division.setBorder(null);
-
-        contenido.add(division, BorderLayout.CENTER);
-        contenido.add(crearPanelTotales(), BorderLayout.SOUTH);
-
-        panel.add(contenido, BorderLayout.CENTER);
-
-        return panel;
-    }
-
-    private JPanel crearPanelCalculadora() {
-
-        JPanel panel = new JPanel(new BorderLayout(10, 15));
-
-        panel.setBorder(
-                BorderFactory.createCompoundBorder(
-                        BorderFactory.createTitledBorder(
-                                "Calcular descuento"
-                        ),
-                        BorderFactory.createEmptyBorder(15, 15, 15, 15)
-                )
-        );
-
-        JPanel formulario = new JPanel(
-                new GridLayout(0, 1, 8, 8)
-        );
-
-        formulario.add(new JLabel("Monto total:"));
-
-        txtMonto.setPreferredSize(
-                new Dimension(180, 32)
-        );
-
-        formulario.add(txtMonto);
-
-        JButton btnCalcular = new JButton("Calcular Descuento");
-
-        btnCalcular.addActionListener(
-                e -> calcularDescuento()
-        );
-
-        formulario.add(btnCalcular);
-
-        lblResultadoCalculo.setForeground(
-                new Color(22, 101, 52)
-        );
-
-        lblResultadoCalculo.setVerticalAlignment(
-                SwingConstants.TOP
-        );
-
-        panel.add(formulario, BorderLayout.NORTH);
-        panel.add(lblResultadoCalculo, BorderLayout.CENTER);
-
-        return panel;
-    }
-
-    private JPanel crearPanelInformacionPedido() {
+    private JPanel crearPanelTabla() {
+        tabla.setRowHeight(24);
+        tabla.setFillsViewportHeight(true);
+        tabla.getColumnModel().getColumn(0).setMaxWidth(50);
+        tabla.getColumnModel().getColumn(5).setMaxWidth(80);
+
+        JScrollPane scroll = new JScrollPane(tabla);
+        scroll.setPreferredSize(new Dimension(760, 190));
+        scroll.setBorder(BorderFactory.createTitledBorder("Productos (marque los que desea calcular)"));
+
+        btnRecargar.addActionListener(e -> cargarProductos());
+        JPanel pie = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        pie.add(btnRecargar);
 
         JPanel panel = new JPanel(new BorderLayout());
-
-        panel.setBorder(
-                BorderFactory.createTitledBorder(
-                        "Información de factura"
-                )
-        );
-
-        configurarArea(txtResumen);
-
-        txtResumen.setFont(
-                new Font("Monospaced", Font.PLAIN, 13)
-        );
-
-        panel.add(crearScroll(txtResumen), BorderLayout.CENTER);
-
+        panel.add(scroll, BorderLayout.CENTER);
+        panel.add(pie, BorderLayout.SOUTH);
         return panel;
     }
 
-    private JPanel crearPanelTotales() {
-
-        JPanel panel = new JPanel(new BorderLayout(15, 10));
-
-        panel.setBorder(
-                BorderFactory.createTitledBorder("Resumen de pago")
-        );
-
-        JPanel valores = new JPanel(
-                new GridLayout(1, 3, 15, 5)
-        );
-
-        lblSubtotal.setFont(
-                new Font("Arial", Font.PLAIN, 14)
-        );
-
-        lblDescuento.setFont(
-                new Font("Arial", Font.PLAIN, 14)
-        );
-
-        lblTotal.setFont(
-                new Font("Arial", Font.BOLD, 17)
-        );
-
-        valores.add(lblSubtotal);
-        valores.add(lblDescuento);
-        valores.add(lblTotal);
-
-        JButton btnRegresar = new JButton("Regresar");
-        JButton btnConfirmar = new JButton("Confirmar pedido");
-
-        btnRegresar.addActionListener(
-                e -> mostrarPantalla(pantallas[2])
-        );
-
-        btnConfirmar.addActionListener(
-                e -> confirmarPedido()
-        );
-
-        JPanel botones = new JPanel();
-
-        botones.add(btnRegresar);
-        botones.add(btnConfirmar);
-
-        panel.add(valores, BorderLayout.CENTER);
-        panel.add(botones, BorderLayout.SOUTH);
-
+    private JPanel crearPanelInferior() {
+        JPanel panel = new JPanel(new GridLayout(1, 2, 10, 0));
+        panel.add(crearPanelAgregar());
+        panel.add(crearPanelCalculo());
         return panel;
     }
 
-    private void calcularDescuento() {
+    private JPanel crearPanelAgregar() {
+        panelAgregar.setBorder(BorderFactory.createTitledBorder("Agregar producto (requiere sesión)"));
 
+        panelExtra.add(txtMililitros, "Bebida");
+        panelExtra.add(chkVegetariana, "Comida");
+        cmbTipo.addActionListener(e -> cambiarTipoProducto());
+        btnAgregar.addActionListener(e -> agregarProducto());
+
+        panelAgregar.add(new JLabel("Tipo:"));
+        panelAgregar.add(cmbTipo);
+        panelAgregar.add(new JLabel("Nombre:"));
+        panelAgregar.add(txtNombre);
+        panelAgregar.add(new JLabel("Precio ($):"));
+        panelAgregar.add(txtPrecio);
+        panelAgregar.add(lblExtra);
+        panelAgregar.add(panelExtra);
+        panelAgregar.add(new JLabel());
+        panelAgregar.add(btnAgregar);
+        return panelAgregar;
+    }
+
+    private JPanel crearPanelCalculo() {
+        btnCalcular.addActionListener(e -> calcularTotal());
+        btnLimpiar.addActionListener(e -> txtResultado.setText(""));
+
+        JPanel botones = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        botones.add(btnCalcular);
+        botones.add(btnLimpiar);
+
+        txtResultado.setEditable(false);
+        txtResultado.setLineWrap(true);
+        txtResultado.setWrapStyleWord(true);
+
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setBorder(BorderFactory.createTitledBorder("Cálculo del total y mensajes"));
+        panel.add(botones, BorderLayout.NORTH);
+        panel.add(new JScrollPane(txtResultado), BorderLayout.CENTER);
+        return panel;
+    }
+
+    // ------------------------------------------------------------------
+    // Sesion
+    // ------------------------------------------------------------------
+
+    private void alternarSesion() {
+        if (conexionBD.estaAutenticado()) {
+            conexionBD.cerrarSesion();
+            modeloTabla.limpiar();
+            registrar("Sesión cerrada.");
+        } else {
+            iniciarSesion();
+        }
+        actualizarEstadoSesion();
+    }
+
+    private void iniciarSesion() {
         try {
+            conexionBD.iniciarSesion(txtUrl.getText(), txtUser.getText(),
+                    new String(txtPassword.getPassword()));
+            registrar("Sesión iniciada como " + conexionBD.getUsuario() + ".");
+            cargarProductos();
+        } catch (IllegalArgumentException ex) {
+            registrar(ex.getMessage());
+        } catch (SQLException ex) {
+            registrar("ERROR de conexión: " + ex.getMessage());
+        }
+    }
 
-            String textoMonto = txtMonto.getText().trim();
+    /** Habilita o bloquea todo lo que necesita sesion segun el estado actual. */
+    private void actualizarEstadoSesion() {
+        boolean activa = conexionBD.estaAutenticado();
 
-            if (textoMonto.isEmpty()) {
-                mostrarError("Ingresa el monto total.");
-                return;
+        btnSesion.setText(activa ? "Cerrar sesión" : "Iniciar sesión");
+        cmbMotor.setEnabled(!activa);
+        txtUrl.setEnabled(!activa);
+        txtUser.setEnabled(!activa);
+        txtPassword.setEnabled(!activa);
+
+        habilitar(panelAgregar, activa);
+        tabla.setEnabled(activa);
+        btnRecargar.setEnabled(activa);
+        btnCalcular.setEnabled(activa);
+
+        if (activa) {
+            lblEstado.setText("Sesión iniciada como " + conexionBD.getUsuario());
+            lblEstado.setForeground(COLOR_EXITO);
+        } else {
+            lblEstado.setText("Sin sesión: inicie sesión para agregar y calcular");
+            lblEstado.setForeground(COLOR_ERROR);
+        }
+    }
+
+    private void habilitar(Container contenedor, boolean habilitado) {
+        contenedor.setEnabled(habilitado);
+        for (Component componente : contenedor.getComponents()) {
+            if (componente instanceof Container hijo) {
+                habilitar(hijo, habilitado);
+            } else {
+                componente.setEnabled(habilitado);
             }
+        }
+    }
 
-            double monto = Double.parseDouble(
-                    textoMonto.replace(",", ".")
-            );
+    // ------------------------------------------------------------------
+    // Productos
+    // ------------------------------------------------------------------
 
-            if (!Double.isFinite(monto) || monto < 0) {
-                mostrarError(
-                        "Ingresa un monto valido mayor o igual a cero."
-                );
-                return;
-            }
+    private void cargarProductos() {
+        try {
+            modeloTabla.setProductos(productoDAO.listar());
+        } catch (SQLException ex) {
+            registrar("ERROR al cargar los productos: " + ex.getMessage());
+        } catch (IllegalStateException ex) {
+            registrar(ex.getMessage());
+        }
+    }
 
-            double totalFinal = calculadora.calcularTotalFinal(monto);
-            double descuento = monto - totalFinal;
+    private void cambiarTipoProducto() {
+        String tipo = (String) cmbTipo.getSelectedItem();
+        cartasExtra.show(panelExtra, tipo);
+        lblExtra.setText("Bebida".equals(tipo) ? "Mililitros:" : "Opción:");
+    }
 
-            int porcentaje = calcularPorcentaje(monto, descuento);
-
-            actualizarTotales(monto);
-
-            lblResultadoCalculo.setText(
-                    "<html><b>Calculo realizado correctamente.</b><br><br>"
-                    + String.format("Monto ingresado: $%,.2f<br>", monto)
-                    + String.format(
-                            "Descuento aplicado: $%,.2f (%d%%)<br>",
-                            descuento,
-                            porcentaje
-                    )
-                    + String.format("Total final: $%,.2f", totalFinal)
-                    + "</html>"
-            );
-
+    private void agregarProducto() {
+        if (!conexionBD.estaAutenticado()) {
+            registrar("Debe iniciar sesión en la base de datos para agregar productos.");
+            return;
+        }
+        try {
+            Producto producto = construirProductoDelFormulario();
+            productoDAO.insertar(producto);
+            registrar("Producto agregado: " + producto.descripcion());
+            limpiarFormulario();
+            cargarProductos();
         } catch (NumberFormatException ex) {
-
-            mostrarError("Ingresa un monto numerico valido.");
+            registrar("Precio o mililitros inválidos: escriba números, por ejemplo 2.50 y 350.");
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            registrar(ex.getMessage());
+        } catch (SQLException ex) {
+            registrar("ERROR al guardar el producto: " + ex.getMessage());
         }
     }
 
-    private void mostrarError(String mensaje) {
+    /** Las clases del modelo validan los datos y lanzan IllegalArgumentException si son invalidos. */
+    private Producto construirProductoDelFormulario() {
+        String nombre = txtNombre.getText().trim();
+        double precio = Double.parseDouble(txtPrecio.getText().trim().replace(',', '.'));
 
-        JOptionPane.showMessageDialog(
-                this,
-                mensaje,
-                "Dato invalido",
-                JOptionPane.WARNING_MESSAGE
-        );
+        if ("Bebida".equals(cmbTipo.getSelectedItem())) {
+            int mililitros = Integer.parseInt(txtMililitros.getText().trim());
+            return new Bebida(nombre, precio, mililitros);
+        }
+        return new Comida(nombre, precio, chkVegetariana.isSelected());
     }
 
-    private int calcularPorcentaje(
-            double subtotal,
-            double descuento) {
+    private void limpiarFormulario() {
+        txtNombre.setText("");
+        txtPrecio.setText("");
+        txtMililitros.setText("");
+        chkVegetariana.setSelected(false);
+        txtNombre.requestFocusInWindow();
+    }
 
-        if (subtotal <= 0 || descuento <= 0) {
-            return 0;
+    // ------------------------------------------------------------------
+    // Calculo
+    // ------------------------------------------------------------------
+
+    /**
+     * 1. Toma los productos marcados, 2. consulta su precio actual en la base
+     * de datos, 3. suma precio x cantidad, 4. aplica la regla de descuento.
+     */
+    private void calcularTotal() {
+        if (!conexionBD.estaAutenticado()) {
+            registrar("Debe iniciar sesión en la base de datos para calcular.");
+            return;
+        }
+        if (tabla.isEditing()) {
+            tabla.getCellEditor().stopCellEditing(); // confirma una cantidad a medio escribir
         }
 
-        int porcentaje = (int) Math.round(
-                (descuento / subtotal) * 100
-        );
-
-        return Math.max(1, Math.min(100, porcentaje));
-    }
-
-    private double obtenerSubtotalTotal() {
-
-        double subtotal = 0;
-
-        for (int i = 0; i < productos.size(); i++) {
-            subtotal += productos.get(i).getPrecio() * cantidades[i];
-        }
-
-        return subtotal;
-    }
-
-    private void actualizarTotales(double subtotal) {
-
-        double totalFinal = calculadora.calcularTotalFinal(subtotal);
-        double descuento = subtotal - totalFinal;
-
-        int porcentaje = calcularPorcentaje(subtotal, descuento);
-
-        lblSubtotal.setText(
-                String.format("Subtotal: $%,.0f", subtotal)
-        );
-
-        lblDescuento.setText(
-                String.format(
-                        "Descuento aplicado: $%,.0f (%d%%)",
-                        descuento,
-                        porcentaje
-                )
-        );
-
-        lblTotal.setText(
-                String.format("TOTAL A PAGAR: $%,.0f", totalFinal)
-        );
-    }
-
-    private void actualizarResumen() {
-
-        double subtotal = obtenerSubtotalTotal();
-
-        double totalFinal = calculadora.calcularTotalFinal(subtotal);
-        double descuento = subtotal - totalFinal;
-
-        int porcentaje = calcularPorcentaje(subtotal, descuento);
-
-        int totalProductos = 0;
-
-        StringBuilder resumen = new StringBuilder(
-                "DETALLE DEL PEDIDO\n\n"
-        );
-
-        for (int i = 0; i < productos.size(); i++) {
-
-            if (cantidades[i] > 0) {
-
-                Producto producto = productos.get(i);
-
-                double importe =
-                        producto.getPrecio() * cantidades[i];
-
-                totalProductos += cantidades[i];
-
-                resumen.append(producto.getNombre())
-                        .append(" x ")
-                        .append(cantidades[i])
-                        .append(" = $")
-                        .append(String.format("%,.0f", importe))
-                        .append("\n\n");
-            }
-        }
-
-        if (totalProductos == 0) {
-            resumen.append("No has seleccionado productos.\n");
-        }
-
-        resumen.append("\nTOTAL DE PRODUCTOS: ")
-                .append(totalProductos)
-                .append(totalProductos == 1 ? " unidad" : " unidades");
-
-        resumen.append("\n\nSUBTOTAL: $")
-                .append(String.format("%,.0f", subtotal));
-
-        resumen.append("\nDESCUENTO APLICADO: $")
-                .append(String.format("%,.0f", descuento))
-                .append(" (")
-                .append(porcentaje)
-                .append("%)");
-
-        resumen.append("\nTOTAL A PAGAR: $")
-                .append(String.format("%,.0f", totalFinal));
-
-        txtResumen.setText(resumen.toString());
-
-        txtMonto.setText(String.format("%.0f", subtotal));
-
-        actualizarTotales(subtotal);
-
-        lblResultadoCalculo.setText(
-                "El monto del pedido se ha cargado automaticamente."
-        );
-    }
-
-    private void confirmarPedido() {
-
-        if (obtenerSubtotalTotal() <= 0) {
-            mostrarError("Debes seleccionar al menos un producto.");
+        List<ProductosTableModel.Seleccion> seleccion = modeloTabla.getSeleccionados();
+        if (seleccion.isEmpty()) {
+            registrar("Marque al menos un producto de la tabla.");
             return;
         }
 
-        actualizarResumen();
+        try {
+            List<Integer> ids = seleccion.stream().map(s -> s.producto().getId()).toList();
+            Map<Integer, Double> precios = productoDAO.obtenerPrecios(ids);
 
-        mostrarMensaje(
-                "¡Pedido confirmado!",
-                "Gracias por tu compra.",
-                true
-        );
+            double subtotal = 0;
+            StringBuilder detalle = new StringBuilder();
+            for (ProductosTableModel.Seleccion s : seleccion) {
+                Double precio = precios.get(s.producto().getId());
+                if (precio == null) {
+                    detalle.append(String.format("  (!) %s ya no existe en la base de datos; se omite.\n",
+                            s.producto().getNombre()));
+                    continue;
+                }
+                double lineaTotal = precio * s.cantidad();
+                subtotal += lineaTotal;
+                detalle.append(String.format("  %d x %s ($%.2f) = $%.2f\n",
+                        s.cantidad(), s.producto().getNombre(), precio, lineaTotal));
+            }
 
-        System.exit(0);
+            double total = calculadora.calcularTotalFinal(subtotal);
+            registrar(detalle + String.format("Subtotal: $%.2f -> Total final: $%.2f (ahorro: $%.2f)",
+                    subtotal, total, subtotal - total));
+
+            cargarProductos(); // deja la tabla con los precios actuales
+        } catch (SQLException ex) {
+            registrar("ERROR al consultar los precios: " + ex.getMessage());
+        }
+    }
+
+    private void registrar(String mensaje) {
+        txtResultado.append(mensaje + "\n");
+        txtResultado.setCaretPosition(txtResultado.getDocument().getLength());
     }
 }
