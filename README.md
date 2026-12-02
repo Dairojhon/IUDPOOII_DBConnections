@@ -1,2 +1,2 @@
 # IUDPOOII_DBConnections
-Actividad de coneccion a base de datos para POO II en la IUDigital
+Proyecto final de curso de programacion orientada a objetos (POO) II en la Iu Digital de Antioquia
